@@ -818,7 +818,9 @@ template <typename Float> auto to_decimal(Float value) noexcept -> dec_fp<>;
 template <typename Float>
 auto to_decimal_big(Float value) noexcept -> dec_fp<uint128_t>;
 
-template <typename Float, bool ecmascript = false>
+// `ecmascript` selects the format of ECMAScript's Number::toString, and
+// `scientific` exponential notation for every value.
+template <typename Float, bool ecmascript = false, bool scientific = false>
 auto write(char* buffer, Float value) noexcept -> char*;
 
 // Writes the shortest decimal representation of `value`, correctly rounded
@@ -1670,6 +1672,26 @@ inline auto write_ecmascript(char* out, size_t n, double value) noexcept
   if (n >= sizeof(buffer)) return detail::write<double, true>(out, value);
   return detail::copy_clamped(
       out, n, buffer, detail::write<double, true>(buffer, value));
+}
+
+/// The same for the shortest representation of a float.
+inline auto write_ecmascript(char* out, size_t n, float value) noexcept
+    -> char* {
+  char buffer[ecmascript_buffer_size];
+  if (n >= sizeof(buffer)) return detail::write<float, true>(out, value);
+  return detail::copy_clamped(out, n, buffer,
+                              detail::write<float, true>(buffer, value));
+}
+
+/// Writes `value` like write_ecmascript() but always in exponential notation,
+/// as ECMAScript's Number::toExponential with an undefined fraction digits
+/// argument does, e.g. "1.5e+2" and "0e+0".
+inline auto write_ecmascript_scientific(char* out, size_t n,
+                                        double value) noexcept -> char* {
+  char buffer[ecmascript_buffer_size];
+  if (n >= sizeof(buffer)) return detail::write<double, true, true>(out, value);
+  return detail::copy_clamped(out, n, buffer,
+                              detail::write<double, true, true>(buffer, value));
 }
 
 }  // namespace zmij

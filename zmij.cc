@@ -320,7 +320,7 @@ struct exp_shift_table {
 template <bool ecmascript = false>
 struct exp_string_table {
   static constexpr bool enable =
-      ecmascript || (ZMIJ_USE_EXP_STRING_TABLE && ZMIJ_USE_CONSTEXPR);
+      ZMIJ_USE_EXP_STRING_TABLE && ZMIJ_USE_CONSTEXPR;
   using traits = float_traits<double>;
   static constexpr int min_dec_exp =
       traits::min_exponent10 - traits::max_digits10;
@@ -331,15 +331,10 @@ struct exp_string_table {
     exp_string_table t;
     for (int e = min_dec_exp; e <= traits::max_exponent10 && enable; ++e) {
       uint64_t abs_e = uint64_t(e >= 0 ? e : -e);
-      uint64_t ddd, len;
       // Left-aligning the exponent digits pads them with the '0' byte 4 holds.
-      if constexpr (ecmascript) {
-        ddd = abs_e < 100 ? abs_e * (abs_e < 10 ? 100 : 10) : abs_e;
-        len = 3 + (abs_e >= 10) + (abs_e >= 100);
-      } else {
-        ddd = abs_e < 100 ? abs_e * 10 : abs_e;
-        len = 4 + (abs_e >= 100);
-      }
+      bool one_digit = ecmascript && abs_e < 10;
+      uint64_t ddd = abs_e < 100 ? abs_e * (one_digit ? 100 : 10) : abs_e;
+      uint64_t len = 4 + (abs_e >= 100) - one_digit;
       uint64_t val = (ddd / 100 + '0') | ((ddd / 10 % 10 + '0') << 8) |
                      ((ddd % 10 + '0') << 16);
       // Bytes: 'e', sign, 1-3 digits right-padded with '0', '.', '0', length.
@@ -572,10 +567,8 @@ struct ecma_fixed_layout_table {
   entry data[fixed_layout_table::enable ? num_entries : 1] = {};
 
   ZMIJ_CONSTEXPR ecma_fixed_layout_table() {
-    static_assert(fixed_layout_table::enable,
-                  "ecma_fixed_layout_table depends on fixed_layout_table");
-    for (int dec_exp = min_fixed_dec_exp; dec_exp <= max_fixed_dec_exp;
-         ++dec_exp)
+    for (int dec_exp = min_fixed_dec_exp;
+         dec_exp <= max_fixed_dec_exp && fixed_layout_table::enable; ++dec_exp)
       data[dec_exp - min_fixed_dec_exp] = fixed_layout_table::compute(dec_exp);
   }
 };
@@ -1043,11 +1036,15 @@ ZMIJ_INLINE auto write_zero(char* buffer, int precision) noexcept -> char* {
 }
 
 // Writes the exponent as 'e', a sign and at least two digits (e.g. e+05).
-template <typename Float>
+template <typename Float, bool pad = true>
 ZMIJ_INLINE auto write_exp(char* buffer, int dec_exp) noexcept -> char* {
   static_assert(float_traits<Float>::max_exponent10 < 1000, "");
   buffer = write2(buffer, 'e', dec_exp >= 0 ? '+' : '-');
   uint32_t abs_exp = dec_exp >= 0 ? uint32_t(dec_exp) : uint32_t(-dec_exp);
+  if (!pad && abs_exp < 10) {  // ECMAScript: one digit, e.g. e+5.
+    *buffer = char('0' + abs_exp);
+    return buffer + 1;
+  }
   if (float_traits<Float>::max_exponent10 >= 100) {
     uint32_t hi =
         uint32_t(use_umul128_hi64 ? umul128_hi64(abs_exp, 0x290000000000000)
@@ -1318,19 +1315,30 @@ auto write_padded_digits(char* buffer, UInt value) noexcept -> int {
 template auto write_padded_digits(char*, uint32_t) noexcept -> int;
 template auto write_padded_digits(char*, uint64_t) noexcept -> int;
 
-// It is slightly faster to return a pointer to the end than the size.
-template <typename Float, bool ecmascript>
-auto write(char* buffer, Float value) noexcept -> char* {
-  static_assert(!ecmascript || ZMIJ_USE_CONSTEXPR == 1,
-                "ECMAScript mode requires constexpr");
+// The tables of the ECMAScript format, constant like the default ones in
+// static_data if those are.
+inline auto ecma_exp_strings() noexcept -> const exp_string_table<true>& {
+  static ZMIJ_CONSTEXPR const exp_string_table<true> table =
+      exp_string_table<true>::enable ? exp_string_table<true>::make()
+                                     : exp_string_table<true>();
+  return table;
+}
 
+inline auto ecma_fixed_layouts() noexcept -> const fixed_layout_table::entry* {
+  static ZMIJ_CONSTEXPR const ecma_fixed_layout_table table;
+  return table.data;
+}
+
+// It is slightly faster to return a pointer to the end than the size.
+template <typename Float, bool ecmascript, bool scientific>
+auto write(char* buffer, Float value) noexcept -> char* {
   using traits = float_traits<Float>;
   auto bits = traits::to_bits(value);
   auto bin_exp = traits::get_exp(bits);  // binary exponent
   auto bin_sig = traits::get_sig(bits);  // binary significand
 
   *buffer = '-';
-  if constexpr (ecmascript) {
+  if (ecmascript) {
     // NaN and 0 output without sign.
     buffer += traits::is_negative(bits) &&
               (bin_exp != traits::exp_mask || bin_sig == 0) && value != 0;
@@ -1345,14 +1353,15 @@ auto write(char* buffer, Float value) noexcept -> char* {
   shortest_decimal dec;
   if ZMIJ_UNLIKELY (!traits::is_normal(bin_exp)) {
     if (bin_exp != 0) {
-      if constexpr (ecmascript) {
-        return write_inf_nan_ecmascript(buffer, bin_sig != 0);
-      } else {
-        return write_inf_nan(buffer, bin_sig != 0);
-      }
+      return ecmascript ? write_inf_nan_ecmascript(buffer, bin_sig != 0)
+                        : write_inf_nan(buffer, bin_sig != 0);
     }
     if (bin_sig == 0) {
       *buffer = '0';
+      if (scientific) {
+        memcpy(buffer + 1, ecmascript ? "e+0" : "e+00", 4);
+        return buffer + (ecmascript ? 4 : 5);
+      }
       return buffer + 1;
     }
     dec = ::to_decimal<Float>(bin_sig, 1, true, *d);
@@ -1383,7 +1392,9 @@ auto write(char* buffer, Float value) noexcept -> char* {
 
   auto dig = to_digits<traits::num_bits>(dec.sig, *d);
 
-  if (traits::num_bits == 32 && float_shuffle_table::enable) {
+  // The float shuffles encode the default fixed range and exponent format.
+  if (traits::num_bits == 32 && float_shuffle_table::enable && !ecmascript &&
+      !scientific) {
     return write_float_simd(buffer, dig, dec.last_digit, has_last_digit,
                             has_extra_digit, dec_exp, *d);
   }
@@ -1395,24 +1406,21 @@ auto write(char* buffer, Float value) noexcept -> char* {
       ecmascript ? ecmascript_min_fixed_dec_exp : traits::min_fixed_dec_exp;
   constexpr int max_fixed_dec_exp =
       ecmascript ? ecmascript_max_fixed_dec_exp : traits::max_fixed_dec_exp;
-  if (dec_exp >= min_fixed_dec_exp && dec_exp <= max_fixed_dec_exp) {
+  if (!scientific && dec_exp >= min_fixed_dec_exp &&
+      dec_exp <= max_fixed_dec_exp) {
     memcpy(start, &zeros, 8);  // For dec_exp < 0.
-    if constexpr (ecmascript) {
-      memcpy(start + 16, &zeros, 8);  // For >=17 digits.
+    if (ecmascript) {
+      // For integer parts longer than the significand digits.
+      for (int i = bcd_size; i < max_fixed_dec_exp + 1; i += 8)
+        memcpy(start + i, &zeros, 8);
     }
     char last_digit = char('0' + (-int(has_last_digit) & dec.last_digit));
     int num_digits = int(select(has_last_digit, bcd_size, dig.num_digits - 1));
 
-    // Select the layout table for our fixed range (fixed_layouts or
-    // ecma_layouts). ecma_layouts is only instantiated here. The entry type for
-    // both tables is the same.
-    const fixed_layout_table::entry* layouts;
-    if constexpr (ecmascript) {
-      static constexpr ecma_fixed_layout_table ecma_layouts;
-      layouts = ecma_layouts.data;
-    } else {
-      layouts = d->fixed_layouts.data;
-    }
+    // The layout table for our fixed range. The entry type for both tables is
+    // the same.
+    const fixed_layout_table::entry* layouts =
+        ecmascript ? ecma_fixed_layouts() : d->fixed_layouts.data;
     // Materialize the base early so the entry address is `base + idx*32`;
     // otherwise Clang folds the offset in and adds a cycle to the idx chain.
     if (ZMIJ_AARCH64) ZMIJ_ASM(("" : "+r"(layouts)));
@@ -1422,7 +1430,7 @@ auto write(char* buffer, Float value) noexcept -> char* {
     // is a trick to keep the patch easy to rebase.
     assert(dec_exp >= min_fixed_dec_exp && dec_exp <= max_fixed_dec_exp);
     const fixed_layout_table::entry* layout_ptr;
-    if constexpr (fixed_layout_table::enable) {
+    if (fixed_layout_table::enable) {
       layout_ptr = &layouts[dec_exp - min_fixed_dec_exp];
     } else {
       scratch = fixed_layout_table::compute(dec_exp);
@@ -1438,7 +1446,7 @@ auto write(char* buffer, Float value) noexcept -> char* {
       memcpy(buffer, &out, bcd_size);  // Store the assembled digits in one go.
       // The point can push BCD[15] outside the vector to buffer[16], so write
       // it unconditionally (otherwise it's in-vector or overwritten below).
-      if constexpr (ecmascript) {
+      if (ecmascript) {
         // If the point is not inside the vector, write BCD[15] at 15 to
         // overwrite an identical digit instead, since there may be digits
         // following.
@@ -1468,22 +1476,17 @@ auto write(char* buffer, Float value) noexcept -> char* {
   buffer -= (buffer - 1 == start + 1);  // Remove trailing point.
 
   // Write exponent.
-  if constexpr (ecmascript || exp_string_table<>::enable) {
-    uint64_t exp_data;
-    if constexpr (ecmascript) {
-      static constexpr exp_string_table<true> ecma_exp_strings =
-          exp_string_table<true>::make();
-      exp_data =
-          ecma_exp_strings.data[dec_exp + exp_string_table<true>::offset];
-    } else {
-      exp_data = d->exp_strings.data[dec_exp + exp_string_table<>::offset];
-    }
+  if (exp_string_table<>::enable) {
+    uint64_t exp_data =
+        ecmascript
+            ? ecma_exp_strings().data[dec_exp + exp_string_table<true>::offset]
+            : d->exp_strings.data[dec_exp + exp_string_table<>::offset];
     int len = int(exp_data >> 56);
     if (is_big_endian) exp_data = byteswap(exp_data);
     memcpy(buffer, &exp_data, traits::max_exponent10 >= 100 ? 8 : 4);
     return buffer + len;
   }
-  return write_exp<Float>(buffer, dec_exp);
+  return write_exp<Float, !ecmascript>(buffer, dec_exp);
 }
 
 template <typename Float>
@@ -1835,7 +1838,10 @@ template auto to_decimal(double value) noexcept -> dec_fp<>;
 
 template auto write(char* buffer, float value) noexcept -> char*;
 template auto write(char* buffer, double value) noexcept -> char*;
+template auto write<float, true>(char* buffer, float value) noexcept -> char*;
 template auto write<double, true>(char* buffer, double value) noexcept
+    -> char*;
+template auto write<double, true, true>(char* buffer, double value) noexcept
     -> char*;
 
 template auto write_big(char* out, size_t n, double value, int precision,

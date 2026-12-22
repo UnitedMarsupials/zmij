@@ -1399,6 +1399,91 @@ TEST(double_test, write_hex_no_buffer) {
   EXPECT_EQ(std::string(buf, end), "-0x1");
 }
 
+#if !ZMIJ_C
+// Writes with a full-size buffer, checking the guard byte after it.
+template <typename Float> auto to_ecmascript(Float value) -> std::string {
+  char buffer[zmij::ecmascript_buffer_size + 1];
+  memset(buffer, '?', sizeof(buffer));
+  auto end =
+      zmij::write_ecmascript(buffer, zmij::ecmascript_buffer_size, value);
+  if (buffer[zmij::ecmascript_buffer_size] != '?')
+    throw std::runtime_error("buffer overrun");
+  return {buffer, end};
+}
+
+auto to_ecmascript_scientific(double value) -> std::string {
+  char buffer[zmij::ecmascript_buffer_size + 1];
+  memset(buffer, '?', sizeof(buffer));
+  auto end = zmij::write_ecmascript_scientific(
+      buffer, zmij::ecmascript_buffer_size, value);
+  if (buffer[zmij::ecmascript_buffer_size] != '?')
+    throw std::runtime_error("buffer overrun");
+  return {buffer, end};
+}
+
+TEST(ecmascript_test, double) {
+  using lim = std::numeric_limits<double>;
+  EXPECT_EQ(to_ecmascript(0.0), "0");
+  EXPECT_EQ(to_ecmascript(-0.0), "0");
+  EXPECT_EQ(to_ecmascript(1.0), "1");
+  EXPECT_EQ(to_ecmascript(0.1), "0.1");
+  EXPECT_EQ(to_ecmascript(0.1 + 0.2), "0.30000000000000004");
+  EXPECT_EQ(to_ecmascript(43210.1), "43210.1");
+  EXPECT_EQ(to_ecmascript(9007199254740993.0), "9007199254740992");
+  EXPECT_EQ(to_ecmascript(1e-6), "0.000001");
+  EXPECT_EQ(to_ecmascript(1e-7), "1e-7");
+  EXPECT_EQ(to_ecmascript(1.5e-7), "1.5e-7");
+  EXPECT_EQ(to_ecmascript(0.000001234), "0.000001234");
+  EXPECT_EQ(to_ecmascript(1.23e-18), "1.23e-18");
+  EXPECT_EQ(to_ecmascript(1e20), "100000000000000000000");
+  EXPECT_EQ(to_ecmascript(1e21), "1e+21");
+  EXPECT_EQ(to_ecmascript(123456789012345680000.0), "123456789012345680000");
+  EXPECT_EQ(to_ecmascript(-1.2345678901234567e+20), "-123456789012345670000");
+  EXPECT_EQ(to_ecmascript(5e-324), "5e-324");
+  EXPECT_EQ(to_ecmascript(lim::max()), "1.7976931348623157e+308");
+  EXPECT_EQ(to_ecmascript(lim::infinity()), "Infinity");
+  EXPECT_EQ(to_ecmascript(-lim::infinity()), "-Infinity");
+  EXPECT_EQ(to_ecmascript(lim::quiet_NaN()), "NaN");
+  EXPECT_EQ(to_ecmascript(-lim::quiet_NaN()), "NaN");
+}
+
+TEST(ecmascript_test, float) {
+  using flim = std::numeric_limits<float>;
+  EXPECT_EQ(to_ecmascript(0.1f), "0.1");
+  EXPECT_EQ(to_ecmascript(-0.0f), "0");
+  EXPECT_EQ(to_ecmascript(1e-6f), "0.000001");
+  EXPECT_EQ(to_ecmascript(1e-7f), "1e-7");
+  EXPECT_EQ(to_ecmascript(16777216.0f), "16777216");
+  EXPECT_EQ(to_ecmascript(1e20f), "100000000000000000000");
+  EXPECT_EQ(to_ecmascript(1e21f), "1e+21");
+  EXPECT_EQ(to_ecmascript(flim::max()), "3.4028235e+38");
+  EXPECT_EQ(to_ecmascript(flim::denorm_min()), "1e-45");
+  EXPECT_EQ(to_ecmascript(-flim::infinity()), "-Infinity");
+}
+
+TEST(ecmascript_test, scientific) {
+  using lim = std::numeric_limits<double>;
+  EXPECT_EQ(to_ecmascript_scientific(0.0), "0e+0");
+  EXPECT_EQ(to_ecmascript_scientific(-0.0), "0e+0");
+  EXPECT_EQ(to_ecmascript_scientific(1.0), "1e+0");
+  EXPECT_EQ(to_ecmascript_scientific(123.456), "1.23456e+2");
+  EXPECT_EQ(to_ecmascript_scientific(-1.5e-7), "-1.5e-7");
+  EXPECT_EQ(to_ecmascript_scientific(1e21), "1e+21");
+  EXPECT_EQ(to_ecmascript_scientific(1e100), "1e+100");
+  EXPECT_EQ(to_ecmascript_scientific(5e-324), "5e-324");
+  EXPECT_EQ(to_ecmascript_scientific(lim::max()), "1.7976931348623157e+308");
+  EXPECT_EQ(to_ecmascript_scientific(-lim::infinity()), "-Infinity");
+  EXPECT_EQ(to_ecmascript_scientific(lim::quiet_NaN()), "NaN");
+}
+
+TEST(ecmascript_test, no_buffer) {
+  // "100000000000000000000" truncated to the first 4 chars.
+  char buf[4];
+  char* end = zmij::write_ecmascript(buf, sizeof(buf), 1e20);
+  EXPECT_EQ(std::string(buf, end), "1000");
+}
+#endif  // !ZMIJ_C
+
 auto main(int argc, char** argv) -> int {
   testing::InitGoogleTest(&argc, argv);
   return RUN_ALL_TESTS();

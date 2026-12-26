@@ -1339,9 +1339,11 @@ auto write(char* buffer, Float value) noexcept -> char* {
 
   *buffer = '-';
   if (ecmascript) {
-    // NaN and 0 output without sign.
+    // NaN and 0 output without sign. Test the bits: with denormals-are-zero
+    // enabled a subnormal compares equal to 0.
     buffer += traits::is_negative(bits) &&
-              (bin_exp != traits::exp_mask || bin_sig == 0) && value != 0;
+              (bin_exp != traits::exp_mask || bin_sig == 0) &&
+              (bin_exp != 0 || bin_sig != 0);
   } else {
     buffer += traits::is_negative(bits);
   }

@@ -85,6 +85,9 @@ auto write_hex(char* out, size_t n, float value) noexcept -> char* {
 #include <stdint.h>  // uint64_t
 #include <stdio.h>   // snprintf
 #include <stdlib.h>  // atoi, strtod, strtof, strtold
+#ifdef __SSE2__
+#  include <xmmintrin.h>  // _mm_setcsr
+#endif
 
 #include <cmath>   // std::ldexp, std::isinf
 #include <limits>  // std::numeric_limits
@@ -1475,6 +1478,25 @@ TEST(ecmascript_test, scientific) {
   EXPECT_EQ(to_ecmascript_scientific(-lim::infinity()), "-Infinity");
   EXPECT_EQ(to_ecmascript_scientific(lim::quiet_NaN()), "NaN");
 }
+
+#  ifdef __SSE2__
+TEST(ecmascript_test, denormals_are_zero) {
+  using lim = std::numeric_limits<double>;
+  using flim = std::numeric_limits<float>;
+  constexpr unsigned daz = 0x40;
+  unsigned mxcsr = _mm_getcsr();
+  _mm_setcsr(mxcsr | daz);
+  std::string d = to_ecmascript(-lim::denorm_min());
+  std::string f = to_ecmascript(-flim::denorm_min());
+  std::string sci = to_ecmascript_scientific(-lim::denorm_min());
+  std::string zero = to_ecmascript(-0.0);
+  _mm_setcsr(mxcsr);
+  EXPECT_EQ(d, "-5e-324");
+  EXPECT_EQ(f, "-1e-45");
+  EXPECT_EQ(sci, "-5e-324");
+  EXPECT_EQ(zero, "0");
+}
+#  endif
 
 TEST(ecmascript_test, no_buffer) {
   // "100000000000000000000" truncated to the first 4 chars.
